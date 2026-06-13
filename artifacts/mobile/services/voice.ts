@@ -1,50 +1,32 @@
 import * as Speech from "expo-speech";
 import { Platform } from "react-native";
 
-// ── TTS (Text-to-Speech) ─────────────────────────────────────────────────────
+// ── TTS ───────────────────────────────────────────────────────────────────────
 
 let isSpeaking = false;
 
 export function speakText(text: string, onDone?: () => void) {
-  // strip markdown symbols before speaking
   const clean = text
     .replace(/[#*_`~>\-]/g, "")
     .replace(/\n+/g, ". ")
     .trim();
-
   if (!clean) return;
-
   Speech.stop();
   isSpeaking = true;
-
   Speech.speak(clean, {
     language: "hi-IN",
     rate: 1.05,
     pitch: 1.0,
-    onDone: () => {
-      isSpeaking = false;
-      onDone?.();
-    },
-    onStopped: () => {
-      isSpeaking = false;
-    },
-    onError: () => {
-      isSpeaking = false;
-      onDone?.();
-    },
+    onDone: () => { isSpeaking = false; onDone?.(); },
+    onStopped: () => { isSpeaking = false; },
+    onError: () => { isSpeaking = false; onDone?.(); },
   });
 }
 
-export function stopSpeaking() {
-  Speech.stop();
-  isSpeaking = false;
-}
+export function stopSpeaking() { Speech.stop(); isSpeaking = false; }
+export function getIsSpeaking() { return isSpeaking; }
 
-export function getIsSpeaking() {
-  return isSpeaking;
-}
-
-// ── STT (Speech-to-Text) — Web Speech API ────────────────────────────────────
+// ── STT ───────────────────────────────────────────────────────────────────────
 
 type STTCallbacks = {
   onResult: (text: string, isFinal: boolean) => void;
@@ -59,91 +41,55 @@ export function startListening(callbacks: STTCallbacks): boolean {
     callbacks.onError("Voice input sirf web par available hai abhi.");
     return false;
   }
-
-  const SpeechRecognition =
-    (window as Window & { SpeechRecognition?: typeof window.SpeechRecognition; webkitSpeechRecognition?: typeof window.SpeechRecognition }).SpeechRecognition ||
-    (window as Window & { webkitSpeechRecognition?: typeof window.SpeechRecognition }).webkitSpeechRecognition;
-
-  if (!SpeechRecognition) {
-    callbacks.onError("Aapka browser voice input support nahi karta.");
-    return false;
-  }
-
-  if (recognition) {
-    recognition.stop();
-    recognition = null;
-  }
-
-  recognition = new SpeechRecognition();
+  const SR =
+    (window as unknown as Record<string, unknown>)["SpeechRecognition"] as typeof SpeechRecognition ||
+    (window as unknown as Record<string, unknown>)["webkitSpeechRecognition"] as typeof SpeechRecognition;
+  if (!SR) { callbacks.onError("Aapka browser voice input support nahi karta."); return false; }
+  if (recognition) { recognition.stop(); recognition = null; }
+  recognition = new SR();
   recognition.lang = "hi-IN";
   recognition.continuous = false;
   recognition.interimResults = true;
   recognition.maxAlternatives = 1;
-
   recognition.onresult = (e: SpeechRecognitionEvent) => {
-    let interim = "";
-    let final = "";
+    let interim = "", final = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      const result = e.results[i];
-      if (!result) continue;
-      const transcript = result[0]?.transcript ?? "";
-      if (result.isFinal) {
-        final += transcript;
-      } else {
-        interim += transcript;
-      }
+      const r = e.results[i];
+      if (!r) continue;
+      const t = r[0]?.transcript ?? "";
+      if (r.isFinal) final += t; else interim += t;
     }
-    if (final) {
-      callbacks.onResult(final, true);
-    } else if (interim) {
-      callbacks.onResult(interim, false);
-    }
+    if (final) callbacks.onResult(final, true);
+    else if (interim) callbacks.onResult(interim, false);
   };
-
-  recognition.onend = () => {
-    recognition = null;
-    callbacks.onEnd();
-  };
-
+  recognition.onend = () => { recognition = null; callbacks.onEnd(); };
   recognition.onerror = (e: SpeechRecognitionErrorEvent) => {
     recognition = null;
     const msgs: Record<string, string> = {
       "not-allowed": "Microphone permission chahiye.",
-      "no-speech": "Kuch sunai nahi diya. Dobara try karo.",
-      network: "Network error. Check karo connection.",
+      "no-speech": "Kuch sunai nahi diya.",
+      network: "Network error.",
     };
     callbacks.onError(msgs[e.error] ?? `Voice error: ${e.error}`);
   };
-
   recognition.start();
   return true;
 }
 
-export function stopListening() {
-  recognition?.stop();
-  recognition = null;
-}
+export function stopListening() { recognition?.stop(); recognition = null; }
 
 // ── Browser Command Parser ────────────────────────────────────────────────────
 
 export interface BrowserCommand {
-  type: "open" | "volume" | "speed" | "pause" | "play" | "seek" | "fullscreen" | "quality";
+  type: "open" | "volume" | "speed" | "pause" | "play" | "search";
   url?: string;
   value?: number;
   query?: string;
 }
 
-const URL_PATTERNS = [
-  { regex: /youtube\.com|youtu\.be/, url: "https://www.youtube.com" },
-  { regex: /youtube.*search|search.*youtube/i, url: null, search: "youtube" },
-  { regex: /google/i, url: "https://www.google.com" },
-  { regex: /github/i, url: "https://github.com" },
-  { regex: /wikipedia/i, url: "https://www.wikipedia.org" },
-];
-
-const SITE_KEYWORDS: Record<string, string> = {
-  youtube: "https://www.youtube.com",
-  "google search": "https://www.google.com",
+// Keyword → URL map
+const SITE_MAP: Record<string, string> = {
+  youtube: "https://m.youtube.com",
   google: "https://www.google.com",
   github: "https://github.com",
   wikipedia: "https://www.wikipedia.org",
@@ -152,98 +98,100 @@ const SITE_KEYWORDS: Record<string, string> = {
   x: "https://www.x.com",
   reddit: "https://www.reddit.com",
   netflix: "https://www.netflix.com",
+  spotify: "https://open.spotify.com",
+  gmail: "https://mail.google.com",
+  maps: "https://maps.google.com",
 };
 
-export function parseBrowserCommands(text: string): BrowserCommand[] {
-  const commands: BrowserCommand[] = [];
-  const lower = text.toLowerCase();
+// Open verbs (Hinglish)
+const OPEN_VERBS = ["kholo", "khol", "open", "chala", "chalao", "dikha", "dikhao", "start"];
 
-  // Open URL commands
-  const urlMatch = text.match(/https?:\/\/[^\s)>\]"]+/);
-  if (urlMatch?.[0]) {
-    commands.push({ type: "open", url: urlMatch[0] });
-  }
+export function detectBrowserCommand(userText: string): BrowserCommand | null {
+  const lower = userText.toLowerCase().trim();
 
-  // Site keywords
-  for (const [kw, url] of Object.entries(SITE_KEYWORDS)) {
-    if (lower.includes(kw + " khol") || lower.includes(kw + " open") || lower.includes("open " + kw) || lower.includes(kw + " chala") || lower.includes(kw + " chalo")) {
-      commands.push({ type: "open", url });
-      break;
+  // Direct URL
+  const urlMatch = userText.match(/https?:\/\/[^\s)>\]"]+/);
+  if (urlMatch?.[0]) return { type: "open", url: urlMatch[0] };
+
+  // Site + open verb
+  for (const [site, url] of Object.entries(SITE_MAP)) {
+    for (const verb of OPEN_VERBS) {
+      if (lower.includes(site) && (lower.includes(verb) || lower.includes("pe jao") || lower.includes("par jao"))) {
+        return { type: "open", url };
+      }
+    }
+    // "youtube chala" or "chala youtube"
+    if ((lower.startsWith(site) || lower.endsWith(site)) && lower.split(" ").length <= 3) {
+      if (Object.values(OPEN_VERBS).some(v => lower.includes(v))) {
+        return { type: "open", url };
+      }
     }
   }
 
-  // YouTube search
-  const ytSearch = text.match(/youtube.*?(?:mein|pe|par|se)?\s+[""']?(.+?)[""']?\s+(?:search|dhundo|chalao|play)/i);
-  if (ytSearch?.[1]) {
+  // YouTube search: "youtube pe X search karo" or "X youtube mein dhundo"
+  const ytSearch = lower.match(/youtube.*?(?:mein|pe|par|se)?\s+"?(.+?)"?\s+(?:search|dhundo|play|chalao)/i)
+    || lower.match(/(.+?)\s+(?:youtube|yt)\s*(?:pe|mein|par)?\s*(?:search|dhundo|play|chalao)?/i);
+  if (ytSearch?.[1] && ytSearch[1].trim().length > 2 && !Object.keys(SITE_MAP).includes(ytSearch[1].trim())) {
     const q = encodeURIComponent(ytSearch[1].trim());
-    commands.push({ type: "open", url: `https://www.youtube.com/results?search_query=${q}` });
+    return { type: "open", url: `https://m.youtube.com/results?search_query=${q}` };
   }
 
-  // Volume control
-  const volMatch = lower.match(/volume\s*(\d+)%?|volume\s+(kam|down|zyada|up|zero|mute)/);
-  if (volMatch) {
-    if (volMatch[1]) {
-      commands.push({ type: "volume", value: parseInt(volMatch[1]) / 100 });
-    } else if (volMatch[2]) {
-      const map: Record<string, number> = { kam: 0.3, down: 0.3, zyada: 0.8, up: 0.8, zero: 0, mute: 0 };
-      commands.push({ type: "volume", value: map[volMatch[2]] ?? 0.5 });
-    }
+  // Google search
+  const gSearch = lower.match(/(?:google|search)(?:\s+karo|\s+pe)?(?:\s+karo)?\s+"?(.+?)"?(?:\s+dhundo|\s+search)?$/i);
+  if (gSearch?.[1] && gSearch[1].trim().length > 2) {
+    const q = encodeURIComponent(gSearch[1].trim());
+    return { type: "open", url: `https://www.google.com/search?q=${q}` };
   }
 
-  // Speed control
-  const speedMatch = lower.match(/speed\s*(\d+(?:\.\d+)?)x?|(\d+(?:\.\d+)?)x\s+speed|(\d+(?:\.\d+)?)x\s+kar/);
-  if (speedMatch) {
-    const val = parseFloat(speedMatch[1] ?? speedMatch[2] ?? speedMatch[3] ?? "1");
-    if (val >= 0.25 && val <= 4) {
-      commands.push({ type: "speed", value: val });
-    }
+  return null;
+}
+
+export function detectMediaCommand(userText: string): BrowserCommand | null {
+  const lower = userText.toLowerCase();
+
+  // Volume
+  const volMatch = lower.match(/volume\s*(\d+)%?/);
+  if (volMatch?.[1]) return { type: "volume", value: parseInt(volMatch[1]) / 100 };
+  if (/volume\s*(zero|mute|band)/.test(lower)) return { type: "volume", value: 0 };
+  if (/volume\s*(zyada|badha|up|full)/.test(lower)) return { type: "volume", value: 1 };
+  if (/volume\s*(kam|ghata|down)/.test(lower)) return { type: "volume", value: 0.3 };
+
+  // Speed
+  const speedMatch = lower.match(/(?:speed|playback)\s*(\d+(?:\.\d+)?)x?/)
+    || lower.match(/(\d+(?:\.\d+)?)x\s*(?:speed|kar|karo|speed\s+kar)/);
+  if (speedMatch?.[1]) {
+    const v = parseFloat(speedMatch[1]);
+    if (v >= 0.25 && v <= 4) return { type: "speed", value: v };
   }
 
-  // Pause/Play
-  if (/\b(pause|rok|band)\b/i.test(text)) commands.push({ type: "pause" });
-  if (/\b(play|chala|resume|chalao)\b/i.test(text) && !/youtube|pause/i.test(text)) {
-    commands.push({ type: "play" });
-  }
+  // Pause / Play
+  if (/\b(pause|rok|ruk|band\s+kar)\b/i.test(lower)) return { type: "pause" };
+  if (/\b(play|chala|resume|shuru)\b/i.test(lower) && !/youtube|site|open|khol/.test(lower)) return { type: "play" };
 
-  return commands;
+  return null;
 }
 
 export function generateBrowserJS(command: BrowserCommand): string {
   switch (command.type) {
     case "volume":
-      return `
-        (function() {
-          var els = document.querySelectorAll('video, audio');
-          els.forEach(function(el) { el.volume = ${command.value ?? 0.5}; el.muted = ${command.value === 0}; });
-          // YouTube iframe
-          var ytv = document.querySelector('.html5-video-player video');
-          if (ytv) ytv.volume = ${command.value ?? 0.5};
-          console.log('CHAMPA: Volume set to ${Math.round((command.value ?? 0.5) * 100)}%');
-        })();
-      `;
+      return `(function(){var els=document.querySelectorAll('video,audio');els.forEach(function(e){e.volume=${command.value ?? 0.5};e.muted=${command.value === 0};});})();`;
     case "speed":
-      return `
-        (function() {
-          var els = document.querySelectorAll('video, audio');
-          els.forEach(function(el) { el.playbackRate = ${command.value ?? 1}; });
-          console.log('CHAMPA: Speed set to ${command.value}x');
-        })();
-      `;
+      return `(function(){document.querySelectorAll('video,audio').forEach(function(e){e.playbackRate=${command.value ?? 1};});})();`;
     case "pause":
-      return `
-        (function() {
-          var els = document.querySelectorAll('video, audio');
-          els.forEach(function(el) { el.pause(); });
-        })();
-      `;
+      return `(function(){document.querySelectorAll('video,audio').forEach(function(e){e.pause();});})();`;
     case "play":
-      return `
-        (function() {
-          var els = document.querySelectorAll('video, audio');
-          els.forEach(function(el) { el.play(); });
-        })();
-      `;
+      return `(function(){document.querySelectorAll('video,audio').forEach(function(e){e.play();});})();`;
     default:
       return "";
   }
+}
+
+// Legacy export for backwards compat
+export function parseBrowserCommands(text: string): BrowserCommand[] {
+  const results: BrowserCommand[] = [];
+  const browser = detectBrowserCommand(text);
+  if (browser) results.push(browser);
+  const media = detectMediaCommand(text);
+  if (media) results.push(media);
+  return results;
 }
