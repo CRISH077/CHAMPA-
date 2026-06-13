@@ -2,15 +2,10 @@ import { Feather } from "@expo/vector-icons";
 import { Tabs } from "expo-router";
 import React from "react";
 import { Platform, StyleSheet, View } from "react-native";
-import { BlurView } from "expo-blur";
-import { useColorScheme } from "react-native";
 import { useColors } from "@/hooks/useColors";
 
 export default function TabLayout() {
   const colors = useColors();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === "dark";
-  const isIOS = Platform.OS === "ios";
   const isWeb = Platform.OS === "web";
 
   return (
@@ -21,7 +16,7 @@ export default function TabLayout() {
         headerShown: false,
         tabBarStyle: {
           position: "absolute",
-          backgroundColor: isIOS ? "transparent" : colors.background,
+          backgroundColor: colors.background,
           borderTopWidth: 1,
           borderTopColor: colors.border,
           elevation: 0,
@@ -29,26 +24,14 @@ export default function TabLayout() {
         },
         tabBarLabelStyle: {
           fontFamily: "Inter_400Regular",
-          fontSize: 10,
-          letterSpacing: 1,
+          fontSize: 9,
+          letterSpacing: 1.5,
           textTransform: "uppercase",
           marginBottom: isWeb ? 10 : 4,
         },
-        tabBarBackground: () =>
-          isIOS ? (
-            <BlurView
-              intensity={80}
-              tint={isDark ? "dark" : "light"}
-              style={StyleSheet.absoluteFill}
-            />
-          ) : isWeb ? (
-            <View
-              style={[
-                StyleSheet.absoluteFill,
-                { backgroundColor: colors.background },
-              ]}
-            />
-          ) : null,
+        tabBarBackground: () => (
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]} />
+        ),
       }}
     >
       <Tabs.Screen
@@ -70,11 +53,11 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="tasks"
+        name="browser"
         options={{
-          title: "Tasks",
+          title: "Browser",
           tabBarIcon: ({ color, size }) => (
-            <Feather name="cpu" size={size - 2} color={color} />
+            <Feather name="globe" size={size - 2} color={color} />
           ),
         }}
       />
@@ -94,6 +77,13 @@ export default function TabLayout() {
           tabBarIcon: ({ color, size }) => (
             <Feather name="user" size={size - 2} color={color} />
           ),
+        }}
+      />
+      {/* Keep tasks but exclude from tab bar */}
+      <Tabs.Screen
+        name="tasks"
+        options={{
+          href: null,
         }}
       />
     </Tabs>

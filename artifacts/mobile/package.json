@@ -54,5 +54,9 @@
     "typescript": "~5.9.2",
     "zod": "catalog:",
     "zod-validation-error": "^3.4.0"
+  },
+  "dependencies": {
+    "expo-speech": "^56.0.3",
+    "react-native-webview": "^13.16.1"
   }
 }
