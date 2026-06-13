@@ -2,7 +2,6 @@ import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import React, { useRef, useState } from "react";
 import {
-  Animated,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -12,62 +11,31 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { KeyboardAvoidingView as RNKBView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useApp } from "@/context/AppContext";
 import { useColors } from "@/hooks/useColors";
 import { Message } from "@/context/AppContext";
+import { streamChampaResponse, ChatMessage } from "@/services/ai";
 
-const AGENT_RESPONSES: Array<{ steps: string[]; content: string }> = [
-  {
-    steps: [
-      "Request samjha...",
-      "Best tool select kar raha hoon...",
-      "Processing...",
-      "Almost done...",
-    ],
-    content: "Main aapka kaam kar raha hoon. Thodi der mein result milega.",
-  },
-  {
-    steps: [
-      "Browser open kar raha hoon...",
-      "Website visit kar raha hoon...",
-      "Data collect kar raha hoon...",
-      "Summary bana raha hoon...",
-    ],
-    content: "Research complete. Yahaan results hain.",
-  },
-  {
-    steps: [
-      "Code analyze kar raha hoon...",
-      "Solution dhundh raha hoon...",
-      "Code likh raha hoon...",
-      "Test kar raha hoon...",
-    ],
-    content: "Code ready hai. Review karein.",
-  },
+const THINKING_STEPS = [
+  "Request samjha...",
+  "Best approach soch raha hoon...",
+  "Processing...",
+  "Response taiyaar ho raha hai...",
 ];
 
-function StepItem({ step, delay }: { step: string; delay: number }) {
-  const opacity = useRef(new Animated.Value(0)).current;
-  const x = useRef(new Animated.Value(-10)).current;
+function StepsList({ steps }: { steps: string[] }) {
   const colors = useColors();
-
-  React.useEffect(() => {
-    const timer = setTimeout(() => {
-      Animated.parallel([
-        Animated.timing(opacity, { toValue: 1, duration: 300, useNativeDriver: true }),
-        Animated.timing(x, { toValue: 0, duration: 300, useNativeDriver: true }),
-      ]).start();
-    }, delay);
-    return () => clearTimeout(timer);
-  }, [delay, opacity, x]);
-
   return (
-    <Animated.View style={[styles.stepRow, { opacity, transform: [{ translateX: x }] }]}>
-      <View style={[styles.stepDot, { backgroundColor: colors.mutedForeground }]} />
-      <Text style={[styles.stepText, { color: colors.mutedForeground }]}>{step}</Text>
-    </Animated.View>
+    <View style={[styles.stepsContainer, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <Text style={[styles.thinkingLabel, { color: colors.mutedForeground }]}>Thinking...</Text>
+      {steps.map((step, i) => (
+        <View key={i} style={styles.stepRow}>
+          <View style={[styles.stepDot, { backgroundColor: colors.mutedForeground }]} />
+          <Text style={[styles.stepText, { color: colors.mutedForeground }]}>{step}</Text>
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -84,12 +52,7 @@ function MessageBubble({ msg }: { msg: Message }) {
       )}
       <View style={{ flex: 1, maxWidth: "80%" }}>
         {!isUser && msg.steps && msg.steps.length > 0 && (
-          <View style={[styles.stepsContainer, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.thinkingLabel, { color: colors.mutedForeground }]}>Thinking...</Text>
-            {msg.steps.map((step, i) => (
-              <StepItem key={i} step={step} delay={i * 400} />
-            ))}
-          </View>
+          <StepsList steps={msg.steps} />
         )}
         {msg.content ? (
           <View
@@ -100,12 +63,7 @@ function MessageBubble({ msg }: { msg: Message }) {
                 : [styles.botBubble, { backgroundColor: colors.card, borderColor: colors.border }],
             ]}
           >
-            <Text
-              style={[
-                styles.bubbleText,
-                { color: isUser ? colors.primaryForeground : colors.foreground },
-              ]}
-            >
+            <Text style={[styles.bubbleText, { color: isUser ? colors.primaryForeground : colors.foreground }]}>
               {msg.content}
             </Text>
           </View>
@@ -118,52 +76,131 @@ function MessageBubble({ msg }: { msg: Message }) {
   );
 }
 
+function StreamingBubble({ text, steps }: { text: string; steps: string[] }) {
+  const colors = useColors();
+  return (
+    <View style={[styles.msgWrapper, styles.msgLeft]}>
+      <View style={styles.botAvatar}>
+        <Text style={styles.botAvatarText}>C</Text>
+      </View>
+      <View style={{ flex: 1, maxWidth: "80%" }}>
+        {text === "" && <StepsList steps={steps} />}
+        {text !== "" && (
+          <View style={[styles.bubble, styles.botBubble, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.bubbleText, { color: colors.foreground }]}>
+              {text}
+              <Text style={{ color: colors.primary }}>▌</Text>
+            </Text>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const colors = useColors();
   const { messages, addMessage, addTask } = useApp();
   const [input, setInput] = useState("");
-  const [isTyping, setIsTyping] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamText, setStreamText] = useState("");
+  const [thinkingSteps, setThinkingSteps] = useState<string[]>([]);
   const flatRef = useRef<FlatList>(null);
   const isWeb = Platform.OS === "web";
   const isIOS = Platform.OS === "ios";
   const topPad = isWeb ? 67 : insets.top;
   const bottomInset = isWeb ? 34 : insets.bottom;
+  const stepTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const scrollToBottom = () => {
+    setTimeout(() => flatRef.current?.scrollToEnd({ animated: true }), 100);
+  };
+
+  const startThinkingSteps = () => {
+    let idx = 0;
+    setThinkingSteps([THINKING_STEPS[0]!]);
+    stepTimerRef.current = setInterval(() => {
+      idx++;
+      if (idx < THINKING_STEPS.length) {
+        setThinkingSteps((prev) => [...prev, THINKING_STEPS[idx]!]);
+      } else {
+        clearInterval(stepTimerRef.current!);
+      }
+    }, 600);
+  };
 
   const sendMessage = async () => {
-    if (!input.trim()) return;
+    if (!input.trim() || isStreaming) return;
     const text = input.trim();
     setInput("");
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     addMessage({ role: "user", content: text });
+    scrollToBottom();
 
-    setIsTyping(true);
-    const response = AGENT_RESPONSES[Math.floor(Math.random() * AGENT_RESPONSES.length)];
+    setIsStreaming(true);
+    setStreamText("");
+    startThinkingSteps();
 
-    const stepDuration = response.steps.length * 500 + 600;
+    const history: ChatMessage[] = [
+      ...messages.map((m) => ({ role: m.role, content: m.content })),
+      { role: "user", content: text },
+    ];
 
-    setTimeout(() => {
-      setIsTyping(false);
-      addMessage({
-        role: "assistant",
-        content: response.content,
-        steps: response.steps,
-      });
+    let fullText = "";
+    const capturedSteps = [...THINKING_STEPS];
 
-      addTask({
-        title: text.slice(0, 40) + (text.length > 40 ? "..." : ""),
-        status: "in_progress",
-        agent: "AI Agent",
-      });
-    }, stepDuration);
+    await streamChampaResponse(
+      history,
+      (chunk) => {
+        if (stepTimerRef.current) {
+          clearInterval(stepTimerRef.current);
+          stepTimerRef.current = null;
+        }
+        fullText += chunk;
+        setStreamText(fullText);
+        scrollToBottom();
+      },
+      () => {
+        if (stepTimerRef.current) {
+          clearInterval(stepTimerRef.current);
+          stepTimerRef.current = null;
+        }
+        setIsStreaming(false);
+        setStreamText("");
+        setThinkingSteps([]);
+        addMessage({
+          role: "assistant",
+          content: fullText || "Kuch problem aa gayi. Dobara try karo.",
+          steps: capturedSteps.slice(0, 3),
+        });
+        addTask({
+          title: text.slice(0, 45) + (text.length > 45 ? "..." : ""),
+          status: "completed",
+          agent: "AI Agent",
+        });
+        scrollToBottom();
+      },
+      (err) => {
+        if (stepTimerRef.current) {
+          clearInterval(stepTimerRef.current);
+          stepTimerRef.current = null;
+        }
+        setIsStreaming(false);
+        setStreamText("");
+        setThinkingSteps([]);
+        addMessage({
+          role: "assistant",
+          content: `Error: ${err}\n\nAPI server se connect nahi ho pa raha. Thodi der baad try karo.`,
+        });
+        scrollToBottom();
+      }
+    );
   };
-
-  const KBView = isIOS ? RNKBView : KeyboardAvoidingView;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      {/* Header */}
       <View
         style={[
           styles.header,
@@ -173,15 +210,21 @@ export default function ChatScreen() {
         <View>
           <Text style={[styles.logo, { color: colors.foreground }]}>CHAMPA</Text>
           <View style={styles.onlineRow}>
-            <View style={styles.onlineDot} />
-            <Text style={[styles.onlineLabel, { color: colors.mutedForeground }]}>ONLINE</Text>
+            <View style={[styles.onlineDot, { backgroundColor: isStreaming ? "#ffaa00" : "#00ff88" }]} />
+            <Text style={[styles.onlineLabel, { color: colors.mutedForeground }]}>
+              {isStreaming ? "THINKING..." : "ONLINE"}
+            </Text>
           </View>
         </View>
-        <Feather name="sliders" size={20} color={colors.mutedForeground} />
+        <View style={[styles.modelBadge, { borderColor: colors.border }]}>
+          <Text style={[styles.modelText, { color: colors.mutedForeground }]}>Gemma 4 31B</Text>
+          <View style={styles.freeBadge}>
+            <Text style={styles.freeText}>FREE</Text>
+          </View>
+        </View>
       </View>
 
-      {/* Messages */}
-      <KBView
+      <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={isIOS ? "padding" : "height"}
         keyboardVerticalOffset={0}
@@ -191,27 +234,40 @@ export default function ChatScreen() {
           data={messages}
           keyExtractor={(m) => m.id}
           renderItem={({ item }) => <MessageBubble msg={item} />}
-          contentContainerStyle={[
-            styles.listContent,
-            { paddingBottom: 16 },
-          ]}
+          contentContainerStyle={[styles.listContent, { paddingBottom: 16 }]}
           onContentSizeChange={() => flatRef.current?.scrollToEnd({ animated: true })}
           showsVerticalScrollIndicator={false}
-          ListFooterComponent={
-            isTyping ? (
-              <View style={styles.typingContainer}>
-                <View style={styles.botAvatar}>
-                  <Text style={styles.botAvatarText}>C</Text>
-                </View>
-                <View style={[styles.typingBubble, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                  <Text style={[styles.typingText, { color: colors.mutedForeground }]}>Thinking...</Text>
-                </View>
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Text style={[styles.emptyLogo, { color: colors.border }]}>CHAMPA</Text>
+              <Text style={[styles.emptyTagline, { color: colors.mutedForeground }]}>
+                Bol do, Champa kar dega. 🌼
+              </Text>
+              <View style={styles.suggestionsGrid}>
+                {[
+                  "Anime style image banao 🎨",
+                  "Python chatbot ka code do 💻",
+                  "Quantum physics samjhao 🔬",
+                  "Resume improve karo 📄",
+                ].map((s) => (
+                  <Pressable
+                    key={s}
+                    style={[styles.suggestionChip, { borderColor: colors.border }]}
+                    onPress={() => setInput(s.replace(/[^\w\s\u0900-\u097F]/g, "").trim())}
+                  >
+                    <Text style={[styles.suggestionText, { color: colors.mutedForeground }]}>{s}</Text>
+                  </Pressable>
+                ))}
               </View>
+            </View>
+          }
+          ListFooterComponent={
+            isStreaming ? (
+              <StreamingBubble text={streamText} steps={thinkingSteps} />
             ) : null
           }
         />
 
-        {/* Input */}
         <View
           style={[
             styles.inputContainer,
@@ -225,38 +281,40 @@ export default function ChatScreen() {
           <TextInput
             style={[
               styles.input,
-              {
-                backgroundColor: colors.card,
-                color: colors.foreground,
-                borderColor: colors.border,
-              },
+              { backgroundColor: colors.card, color: colors.foreground, borderColor: colors.border },
             ]}
             value={input}
             onChangeText={setInput}
-            placeholder="Type your message..."
+            placeholder="Champa ko kuch bolo..."
             placeholderTextColor={colors.mutedForeground}
             multiline
-            maxLength={500}
-            returnKeyType="send"
-            onSubmitEditing={sendMessage}
+            maxLength={2000}
+            editable={!isStreaming}
           />
           <Pressable
             style={({ pressed }) => [
               styles.sendBtn,
-              { backgroundColor: input.trim() ? colors.primary : colors.muted },
+              {
+                backgroundColor:
+                  input.trim() && !isStreaming ? colors.primary : colors.muted,
+              },
               pressed && { opacity: 0.7 },
             ]}
             onPress={sendMessage}
-            disabled={!input.trim()}
+            disabled={!input.trim() || isStreaming}
           >
-            <Feather
-              name="send"
-              size={16}
-              color={input.trim() ? colors.primaryForeground : colors.mutedForeground}
-            />
+            {isStreaming ? (
+              <Feather name="loader" size={16} color={colors.mutedForeground} />
+            ) : (
+              <Feather
+                name="send"
+                size={16}
+                color={input.trim() ? colors.primaryForeground : colors.mutedForeground}
+              />
+            )}
           </Pressable>
         </View>
-      </KBView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -271,15 +329,39 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     justifyContent: "space-between",
   },
-  logo: {
-    fontSize: 22,
-    fontFamily: "Inter_700Bold",
-    letterSpacing: 6,
-  },
+  logo: { fontSize: 22, fontFamily: "Inter_700Bold", letterSpacing: 6 },
   onlineRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
-  onlineDot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: "#00ff88" },
+  onlineDot: { width: 5, height: 5, borderRadius: 2.5 },
   onlineLabel: { fontSize: 9, fontFamily: "Inter_400Regular", letterSpacing: 2 },
+  modelBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  modelText: { fontSize: 9, fontFamily: "Inter_400Regular", letterSpacing: 0.5 },
+  freeBadge: {
+    backgroundColor: "#00ff88",
+    borderRadius: 2,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+  },
+  freeText: { fontSize: 7, fontFamily: "Inter_700Bold", color: "#000000", letterSpacing: 1 },
   listContent: { paddingHorizontal: 16, paddingTop: 16 },
+  emptyState: { alignItems: "center", paddingTop: 60, gap: 12, paddingHorizontal: 20 },
+  emptyLogo: { fontSize: 40, fontFamily: "Inter_700Bold", letterSpacing: 12 },
+  emptyTagline: { fontSize: 13, fontFamily: "Inter_400Regular", letterSpacing: 0.5 },
+  suggestionsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 8 },
+  suggestionChip: {
+    borderWidth: 1,
+    borderRadius: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  suggestionText: { fontSize: 11, fontFamily: "Inter_400Regular" },
   msgWrapper: { flexDirection: "row", marginBottom: 16, gap: 10 },
   msgLeft: { alignItems: "flex-start" },
   msgRight: { justifyContent: "flex-end" },
@@ -300,36 +382,15 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     gap: 6,
   },
-  thinkingLabel: {
-    fontSize: 10,
-    fontFamily: "Inter_500Medium",
-    letterSpacing: 2,
-    marginBottom: 4,
-  },
+  thinkingLabel: { fontSize: 10, fontFamily: "Inter_500Medium", letterSpacing: 2, marginBottom: 4 },
   stepRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   stepDot: { width: 4, height: 4, borderRadius: 2 },
   stepText: { fontSize: 12, fontFamily: "Inter_400Regular" },
-  bubble: {
-    borderRadius: 4,
-    padding: 12,
-  },
+  bubble: { borderRadius: 4, padding: 12 },
   userBubble: {},
   botBubble: { borderWidth: 1 },
-  bubbleText: { fontSize: 14, fontFamily: "Inter_400Regular", lineHeight: 20 },
-  timestamp: {
-    fontSize: 10,
-    fontFamily: "Inter_400Regular",
-    marginTop: 4,
-    alignSelf: "flex-start",
-  },
-  typingContainer: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16 },
-  typingBubble: {
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  typingText: { fontSize: 12, fontFamily: "Inter_400Regular", letterSpacing: 1 },
+  bubbleText: { fontSize: 14, fontFamily: "Inter_400Regular", lineHeight: 22 },
+  timestamp: { fontSize: 10, fontFamily: "Inter_400Regular", marginTop: 4 },
   inputContainer: {
     flexDirection: "row",
     alignItems: "flex-end",
